@@ -39,6 +39,25 @@ Commands:
 May be performed every epoch (once every N blocks determined by the governance system).
 At launch, set to 7 days. Each node operator may claim once per round.
 
+### Resume a pending Wormhole redemption
+
+Use the signed Wormhole sequence or Ethereum transaction hash to resume an
+existing rewards transfer. This command does not start another Ethereum transfer.
+It verifies that the VAA sends Ethereum AUDIO to the Solana rewards token account,
+and skips transfers that are already redeemed.
+
+```bash
+node claim/claim.js redeem-pending 707544 \
+  --eth-rpc-endpoint "$ETH_RPC_ENDPOINT" \
+  --solana-rpc-endpoint "$SOLANA_RPC_ENDPOINT" \
+  --dry-run
+```
+
+After the dry run, repeat without `--dry-run` with a funded
+`FEE_PAYER_SECRET_KEY` in the environment. Multiple sequences or hashes can
+be passed as a comma-separated list. Keep the fee payer key in the job's secret
+manager rather than putting it on the command line.
+
 ```
 Usage: claim initiate-round [options] <privateKey>
 
