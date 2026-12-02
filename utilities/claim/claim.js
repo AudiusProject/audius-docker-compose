@@ -19,7 +19,7 @@ const ethTokenBridgeEmitter = new UniversalAddress(
 )
 const rewardsTokenAccount = '0x24ed9849acc336ae6f829b25702ba7df978a93f4fddfe65efb62472bec37a1f6'
 const ethAudioToken = '0x00000000000000000000000018aaa7115705e8be94bffebde57af9bfc265b998'
-const { Connection, Keypair } = require('@solana/web3.js')
+const { Connection, Keypair, PublicKey } = require('@solana/web3.js')
 const solana = require('@wormhole-foundation/sdk/solana').default
 const evm = require('@wormhole-foundation/sdk/evm').default
 
@@ -118,7 +118,19 @@ async function redeemTransactions(
   const sendChain = wh.getChain('Ethereum')
   const receiveChain = wh.getChain('Solana')
   const tokenBridge = await receiveChain.getTokenBridge()
+  const solanaConnection = new Connection(solanaRpcEndpoint)
+  const coreBridge = new PublicKey('worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth')
+  const [bridgeConfig] = PublicKey.findProgramAddressSync(
+    [Buffer.from('Bridge')],
+    coreBridge
+  )
+  const bridgeInfo = await solanaConnection.getAccountInfo(bridgeConfig, 'finalized')
+  if (!bridgeInfo || bridgeInfo.data.length < 4) {
+    throw new Error('Cannot read Solana Wormhole Guardian set')
+  }
+  const activeGuardianSet = bridgeInfo.data.readUInt32LE(0)
   let signer
+  let feePayer
 
   for (const transferId of transactions) {
     console.log('Checking Wormhole redemption:', transferId)
@@ -142,6 +154,29 @@ async function redeemTransactions(
     }
 
     const isComplete = await tokenBridge.isTransferCompleted(vaa)
+    if (!isComplete && vaa.guardianSet !== activeGuardianSet) {
+      const index = Buffer.alloc(4)
+      index.writeUInt32BE(vaa.guardianSet)
+      const [guardianSet] = PublicKey.findProgramAddressSync(
+        [Buffer.from('GuardianSet'), index],
+        coreBridge
+      )
+      const info = await solanaConnection.getAccountInfo(guardianSet, 'finalized')
+      if (!info || info.data.length < 12) {
+        throw new Error(`Cannot read Guardian set ${vaa.guardianSet}`)
+      }
+      const expirationOffset = 8 + info.data.readUInt32LE(4) * 20 + 4
+      if (info.data.length < expirationOffset + 4) {
+        throw new Error(`Invalid Guardian set ${vaa.guardianSet} account`)
+      }
+      const expiresAt = info.data.readUInt32LE(expirationOffset)
+      if (expiresAt !== 0 && expiresAt <= Math.floor(Date.now() / 1000)) {
+        throw new Error(
+          `Transfer ${transferId} uses expired Guardian set ${vaa.guardianSet}; ` +
+          `request Wormhole re-observation for active set ${activeGuardianSet}`
+        )
+      }
+    }
     if (dryRun) {
       console.log(`${transferId}: ${isComplete ? 'already redeemed' : 'ready to redeem'}`)
       continue
@@ -149,6 +184,10 @@ async function redeemTransactions(
     if (!isComplete) {
       const feePayerSecretKey = process.env.FEE_PAYER_SECRET_KEY
       if (!feePayerSecretKey) throw new Error('FEE_PAYER_SECRET_KEY is required for redemption')
+      feePayer ||= Keypair.fromSecretKey(encoding.b58.decode(feePayerSecretKey))
+      if ((await solanaConnection.getBalance(feePayer.publicKey)) < 10_000_000) {
+        throw new Error('Solana fee payer needs at least 0.01 SOL')
+      }
       signer ||= await getWormholeSolanaSigner(receiveChain, feePayerSecretKey, solanaRpcEndpoint)
       const redeemTxs = tokenBridge.redeem(signer.address.address, vaa)
       await signSendWait(receiveChain, redeemTxs, signer.signer)
@@ -225,8 +264,8 @@ async function initiateRound(privateKey, { ethRegistryAddress, ethTokenAddress, 
     const solanaConnection = new Connection(solanaRpcEndpoint)
     await solanaConnection.getLatestBlockhash()
     const feePayer = Keypair.fromSecretKey(encoding.b58.decode(feePayerSecretKey))
-    if ((await solanaConnection.getBalance(feePayer.publicKey)) === 0) {
-      throw new Error('Solana fee payer has no SOL')
+    if ((await solanaConnection.getBalance(feePayer.publicKey)) < 10_000_000) {
+      throw new Error('Solana fee payer needs at least 0.01 SOL')
     }
 
     console.log('\nTransferring from EthRewardsManager to SolanaRewardsManager\n================================\n')

@@ -57,6 +57,9 @@ After the dry run, repeat without `--dry-run` with a funded
 `FEE_PAYER_SECRET_KEY` in the environment. Multiple sequences or hashes can
 be passed as a comma-separated list. Keep the fee payer key in the job's secret
 manager rather than putting it on the command line.
+The fee payer must have at least 0.01 SOL available. Transfers whose VAA
+Guardian set has expired require Wormhole re-observation before this command
+can redeem them.
 
 ```
 Usage: claim initiate-round [options] <privateKey>
